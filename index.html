@@ -1,0 +1,84 @@
+from flask import Flask, request, send_from_directory, render_template_string
+import os
+from uuid import uuid4
+
+app = Flask(__name__)
+UPLOAD_FOLDER = 'uploads'
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+# In-memory session
+sessions = {}
+
+CAPTURE_PAGE = '''
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Camera Capture</title>
+</head>
+<body>
+  <h2>Camera Image Capture</h2>
+  <video id="video" width="320" height="240" autoplay style="display:none;"></video>
+  <canvas id="canvas" width="320" height="240" style="display:none;"></canvas>
+  <script>
+    (async function() {
+      const video = document.getElementById('video');
+      const canvas = document.getElementById('canvas');
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+        video.srcObject = stream;
+        video.play();
+        setTimeout(captureAndSend, 3000);
+      } catch (e) {
+        alert("Camera access denied.");
+      }
+
+      async function captureAndSend() {
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(async function(blob){
+          let formData = new FormData();
+          formData.append('image', blob, 'capture.png');
+          const sessionId = window.location.pathname.split('/').pop();
+          const response = await fetch('/api/capture/' + sessionId, {
+            method: 'POST',
+            body: formData
+          });
+          document.body.innerHTML = "<h3>Image Sent!</h3>";
+        }, 'image/png');
+      }
+    })();
+  </script>
+</body>
+</html>
+'''
+
+@app.route('/create-link', methods=['POST'])
+def create_link():
+    sender = request.form.get('sender')
+    session_id = str(uuid4())
+    sessions[session_id] = {'sender': sender, 'image': None}
+    link = f"{request.host_url}capture/{session_id}"
+    return {'link': link}
+
+@app.route('/capture/<session_id>')
+def capture(session_id):
+    if session_id not in sessions:
+        return "Invalid Session", 404
+    return render_template_string(CAPTURE_PAGE)
+
+@app.route('/api/capture/<session_id>', methods=['POST'])
+def api_capture(session_id):
+    if session_id not in sessions:
+        return "Invalid Session", 404
+    img = request.files['image']
+    save_path = os.path.join(UPLOAD_FOLDER, f"{session_id}.png")
+    img.save(save_path)
+    sessions[session_id]['image'] = save_path
+    # TODO: Notify sender here (email, etc.)
+    return {'status': 'success'}
+
+@app.route('/uploads/<filename>')
+def get_image(filename):
+    return send_from_directory(UPLOAD_FOLDER, filename)
+
+if __name__ == "__main__":
+    app.run(debug=True)
